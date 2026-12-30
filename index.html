@@ -27,7 +27,7 @@
     .dot-forget { background: #ff3b30; }
     .dot-vague { background: #ff9500; }
     .dot-remember { background: #34c759; }
-    .list-empty { padding: 20px; font-size: 12px; color: #8e8e93; text-align: center; }
+    .list-empty { padding: 20px; font-size: 12px; color: #8e8e93; text-align: center; line-height: 1.5; }
     
     .learning-zone { flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: center; padding: 12px; overflow-y: auto; position: relative; }
     
@@ -131,7 +131,7 @@
 
             <div class="section">
               <div class="section-title">🎯 真题语境长难句</div>
-              <div class="sentence-box" onclick="if(currentWordData) window.speakToggle(currentWordData.sentence_en)">
+              <div class="sentence-box" onclick="if(currentWordData && currentWordData.sentence_en) window.speakToggle(currentWordData.sentence_en)">
                 <div id="show-sentence-en" style="font-size:12px; font-weight:500; color:#000; line-height:1.3;"></div>
                 <div id="show-sentence-zh" style="font-size:11px; color:#8e8e93; margin-top:2px;"></div>
               </div>
@@ -169,41 +169,54 @@
     var isShuffleMode = false;
     var isSpellMode = false;
 
-    // 动态异步加载外部 words.json 词库（具备自动降级重试机制）
+    function normalizeWordData(raw) {
+      if (Array.isArray(raw)) return raw;
+      if (raw && Array.isArray(raw.words)) return raw.words;
+      return [];
+    }
+
+    // 默认优先读取同目录 words.json，兼容 cet4.json / cet6.json 与 GitHub raw 兜底
     async function loadWordDatabase() {
+      var version = Date.now();
       var tryUrls = [
-        './words.json',
-        'words.json',
-        'https://raw.githubusercontent.com/ljw32122/vocab-pro/main/words.json'
+        './words.json?v=' + version,
+        'words.json?v=' + version,
+        './cet4.json?v=' + version,
+        './cet6.json?v=' + version,
+        'https://raw.githubusercontent.com/ljw32122/vocab-pro/main/words.json?v=' + version
       ];
 
-      var success = false;
+      var loaded = false;
 
       for (var i = 0; i < tryUrls.length; i++) {
         var url = tryUrls[i];
         try {
-          var response = await fetch(url, { cache: 'no-cache' });
+          var response = await fetch(url, { cache: 'no-store' });
           if (!response.ok) {
             throw new Error('HTTP 状态码错误: ' + response.status);
           }
-          wordDatabase = await response.json();
-          currentList = [...wordDatabase];
-          renderWordList();
-          loadWord(0);
-          success = true;
+          var parsed = await response.json();
+          var normalized = normalizeWordData(parsed);
+          if (!Array.isArray(normalized) || normalized.length === 0) {
+            throw new Error('词库内容为空或格式无效');
+          }
+          wordDatabase = normalized;
+          applyFiltersAndSearch();
+          loaded = true;
           break;
         } catch (e) {
           console.warn('尝试从 ' + url + ' 加载失败，正尝试备用地址...', e);
         }
       }
 
-      if (!success) {
-        document.getElementById('wordListContainer').innerHTML = '<div class="list-empty">词库加载失败，请检查 words.json</div>';
+      if (!loaded) {
+        document.getElementById('wordListContainer').innerHTML = '<div class="list-empty">词库加载失败<br>请检查 words.json</div>';
+        document.getElementById('show-word').innerText = '加载失败';
       }
     }
 
     window.speakText = function(text, rate = 0.9) {
-      if (!('speechSynthesis' in window)) return;
+      if (!text || !('speechSynthesis' in window)) return;
       window.speechSynthesis.cancel();
       var utterance = new SpeechSynthesisUtterance(text);
       utterance.lang = 'en-US';
@@ -221,8 +234,9 @@
     }
 
     function fuzzyMatch(pattern, text) {
-      pattern = pattern.toLowerCase();
-      text = text.toLowerCase();
+      if (!pattern || !text) return false;
+      pattern = String(pattern).toLowerCase();
+      text = String(text).toLowerCase();
       var pIdx = 0;
       for (var tIdx = 0; tIdx < text.length; tIdx++) {
         if (text[tIdx] === pattern[pIdx]) {
@@ -266,8 +280,20 @@
     }
 
     function loadWord(index) {
-      if (currentList.length === 0) return;
-      currentIndex = index;
+      if (currentList.length === 0) {
+        currentWordData = null;
+        document.getElementById('show-word').innerText = '无匹配词条';
+        document.getElementById('show-phonetic').innerText = '';
+        document.getElementById('show-homophonic').innerText = '';
+        document.getElementById('show-back-word').innerText = '';
+        document.getElementById('show-definition').innerHTML = '';
+        document.getElementById('show-etymology').innerHTML = '';
+        document.getElementById('show-synonyms').innerHTML = '';
+        document.getElementById('show-sentence-en').innerText = '';
+        document.getElementById('show-sentence-zh').innerText = '';
+        return;
+      }
+      currentIndex = ((index % currentList.length) + currentList.length) % currentList.length;
       currentWordData = currentList[currentIndex];
 
       var card = document.getElementById('mainCard');
@@ -277,7 +303,7 @@
       document.getElementById('show-phonetic').innerText = currentWordData.phonetic || '';
       document.getElementById('show-homophonic').innerText = currentWordData.homophonic || '';
 
-      document.getElementById('show-back-word').innerText = (currentWordData.word || '') + " " + (currentWordData.phonetic || '');
+      document.getElementById('show-back-word').innerText = (currentWordData.word || '') + ' ' + (currentWordData.phonetic || '');
       document.getElementById('show-definition').innerHTML = currentWordData.definition || '';
       document.getElementById('show-etymology').innerHTML = currentWordData.etymology || '';
       document.getElementById('show-sentence-en').innerText = currentWordData.sentence_en || '';
@@ -304,7 +330,8 @@
     function filterCategory(category) {
       currentCategory = category;
       document.querySelectorAll('.filter-btn').forEach(btn => btn.classList.remove('active'));
-      document.getElementById('btn-' + category).classList.add('active');
+      var activeBtn = document.getElementById('btn-' + category);
+      if (activeBtn) activeBtn.classList.add('active');
       document.getElementById('searchInput').value = '';
 
       applyFiltersAndSearch();
@@ -326,7 +353,7 @@
           return rec.nextReviewTime <= now || rec.status === 'forget';
         });
       } else if (currentCategory !== 'ALL') {
-        baseList = wordDatabase.filter(item => item.tags && item.tags.includes(currentCategory));
+        baseList = wordDatabase.filter(item => Array.isArray(item.tags) && item.tags.includes(currentCategory));
       }
 
       if (keyword !== '') {
@@ -350,10 +377,10 @@
       var btn = document.getElementById('shuffleBtn');
       if (isShuffleMode) {
         btn.classList.add('active-mode');
-        btn.innerText = "🔀 乱序(开)";
+        btn.innerText = '🔀 乱序(开)';
       } else {
         btn.classList.remove('active-mode');
-        btn.innerText = "🔀 乱序";
+        btn.innerText = '🔀 乱序';
       }
       applyFiltersAndSearch();
     }
@@ -361,27 +388,27 @@
     function toggleSpellMode() {
       isSpellMode = !isSpellMode;
       var btn = document.getElementById('spellModeBtn');
-      var inputox = document.getElementById('spellInputBox');
+      var inputBox = document.getElementById('spellInputBox');
       var normalBox = document.getElementById('normalCardContent');
 
       if (isSpellMode) {
         btn.classList.add('active-mode');
-        btn.innerText = "✍️ 默写(开)";
-        inputox.style.display = 'flex';
+        btn.innerText = '✍️ 默写(开)';
+        inputBox.style.display = 'flex';
         normalBox.style.display = 'none';
       } else {
         btn.classList.remove('active-mode');
-        btn.innerText = "✍️ 默写";
-        inputox.style.display = 'none';
+        btn.innerText = '✍️ 默写';
+        inputBox.style.display = 'none';
         normalBox.style.display = 'block';
       }
       loadWord(currentIndex);
     }
 
     function checkSpelling(e) {
-      if (e.key === 'Enter') {
+      if (e.key === 'Enter' && currentWordData) {
         var val = document.getElementById('spellInput').value.trim().toLowerCase();
-        if (currentWordData && val === currentWordData.word.toLowerCase()) {
+        if (val === String(currentWordData.word || '').toLowerCase()) {
           alert('🎉 拼写正确！记忆加固！');
           handleFeedback('remember');
         } else {
@@ -392,7 +419,7 @@
     }
 
     function handleFeedback(type) {
-      if (currentList.length === 0) return;
+      if (currentList.length === 0 || !currentWordData) return;
       
       var wordKey = currentWordData.word;
       var now = Date.now();
